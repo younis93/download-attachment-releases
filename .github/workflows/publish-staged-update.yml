@@ -1,0 +1,41 @@
+name: Publish staged Download Attachment update
+on:
+  push:
+    branches: ["publish/download-attachment-v*.*.*"]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_REPO: younis93/intersos-protection-analytics
+    steps:
+      - name: Verify staged Windows package and publish it
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -notmatch '^publish/download-attachment-v(\d+\.\d+\.\d+)$') { throw 'Invalid release branch.' }
+          $version = $Matches[1]
+          $stagingTag = "download-attachment-staged-v$version"
+          $clientTag = "v$version"
+          $installer = "Download-Attachment-Setup-$version.exe"
+          $stagingUrl = "https://github.com/$env:SOURCE_REPO/releases/download/$stagingTag"
+          Invoke-WebRequest "$stagingUrl/$installer" -OutFile $installer -TimeoutSec 120
+          Invoke-WebRequest "$stagingUrl/update.json" -OutFile update.json -TimeoutSec 30
+          $manifest = Get-Content update.json -Raw | ConvertFrom-Json
+          $file = Get-Item -LiteralPath $installer
+          $digest = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+          $assetUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$clientTag/$installer"
+          if ($manifest.version -ne $version -or $manifest.sha256 -ne $digest -or $manifest.sizeBytes -ne $file.Length -or $manifest.installerUrl -ne $assetUrl) {
+              throw 'The update manifest does not match the installer or its destination.'
+          }
+          $signature = Get-AuthenticodeSignature -LiteralPath $installer
+          if ($signature.SignerCertificate.Thumbprint -ne 'C4F1B12A3BCCC73BEF903FA3796304CF0E67670D' -or $signature.Status -eq 'HashMismatch') {
+              throw 'The installer has an unexpected publisher or invalid file digest.'
+          }
+          if (-not $manifest.notes) { throw 'The update manifest has no release notes.' }
+          $manifest.notes | Set-Content -LiteralPath RELEASE_NOTES.md -Encoding utf8
+          gh release create $clientTag $installer update.json --repo $env:GITHUB_REPOSITORY --draft --title "Download Attachment $version" --notes-file RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { throw 'Could not upload the standalone release.' }
+          gh release edit $clientTag --repo $env:GITHUB_REPOSITORY --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Could not activate the standalone release.' }
